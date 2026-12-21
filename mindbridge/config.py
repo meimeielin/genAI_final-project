@@ -22,3 +22,13 @@ EMBED_MODEL = _get("EMBED_MODEL", "gemini-embedding-001")
 # Gemini 的思考模型可用 reasoning_effort 調整速度；其他服務預設不送這個參數
 REASONING = _get("LLM_REASONING", "low" if "generativelanguage" in BASE_URL else "")
 IS_LOCAL = "localhost" in BASE_URL or "127.0.0.1" in BASE_URL
+# Gemini 3 系列官方建議維持預設溫度 1.0，調低可能造成重複輸出或變慢，所以不送 temperature
+# 主模型塞車（503）或超過額度（429）時，依序改用備用模型
+FALLBACK_MODELS = [m.strip() for m in _get(
+    "LLM_FALLBACK_MODELS", "gemini-3-flash-preview,gemini-2.5-flash,gemini-2.5-flash-lite").split(",")
+    if m.strip() and m.strip() != MODEL] if "generativelanguage" in BASE_URL or _get("LLM_FALLBACK_MODELS") else []
+
+
+def omit_temperature(model: str) -> bool:
+    return "gemini-3" in model
+TIMEOUT = int(_get("LLM_TIMEOUT", "45"))

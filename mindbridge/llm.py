@@ -16,7 +16,9 @@ from . import config
 
 
 class LLMError(Exception):
-    pass
+    def __init__(self, msg: str, status: int = 0):
+        super().__init__(msg)
+        self.status = status
 
 
 _local = threading.local()
@@ -40,36 +42,34 @@ def _record(entry: dict):
     _local.calls = calls[-10:]
 
 
-def _post(path: str, body: dict, timeout: int = 30) -> dict:
-    """呼叫 API。最多試 2 次，每次最多等 30 秒，避免畫面一直卡在「處理中」。"""
+def _post(path: str, body: dict, timeout: int | None = None) -> dict:
+    """呼叫 API。最多試 2 次，每次最多等 config.TIMEOUT 秒，避免畫面一直卡在「處理中」。"""
+    timeout = timeout or config.TIMEOUT
     if not available():
         raise LLMError("尚未設定 API Key（請到 Streamlit 的 Settings → Secrets 設定 GEMINI_API_KEY，再 Reboot app）")
     headers = {"Authorization": f"Bearer {config.API_KEY or 'local'}"}
     last = ""
+    status = 0
     for attempt in range(2):
         try:
             r = requests.post(f"{config.BASE_URL}{path}", headers=headers, json=body, timeout=timeout)
         except requests.Timeout:
-            last = f"等候 {timeout} 秒仍沒有回應（模型 {body.get('model')}）"
-            continue
+            last, status = f"等候 {timeout} 秒仍沒有回應（模型 {body.get('model')}）", 504
+            break
         except requests.RequestException as e:
             last = f"連線失敗：{e}"
             time.sleep(2)
             continue
         if r.ok:
             return r.json()
-        last = f"HTTP {r.status_code}：{r.text[:300]}"
-        if r.status_code == 429:  # 超過免費額度的每分鐘上限
-            wait = min(int(float(r.headers.get("Retry-After", 8) or 8)), 15)
-            last = f"超過免費額度速率上限（429），請稍等一分鐘再試。{r.text[:200]}"
-            time.sleep(wait)
+        status = r.status_code
+        last = f"HTTP {r.status_code}（{body.get('model')}）：{r.text[:250]}"
+        if r.status_code == 429 and attempt == 0:  # 超過每分鐘額度：稍等再試一次
+            time.sleep(min(int(float(r.headers.get("Retry-After", 6) or 6)), 10))
             continue
-        if r.status_code >= 500:
-            time.sleep(3)
-            continue
-        break  # 400/401/403/404 之類重試也沒用，直接回報
+        break  # 503 塞車、404 等直接回報，交給上層換備用模型
     _local.last_error = last
-    raise LLMError(last)
+    raise LLMError(last, status)
 
 
 def last_error() -> str:
@@ -78,24 +78,42 @@ def last_error() -> str:
 
 def ping() -> str:
     """側邊欄「測試模型連線」用：回傳模型的一句回覆，失敗時丟出 LLMError。"""
-    return chat("只回覆兩個字：正常", "測試", temperature=0, tag="連線測試")
+    reply = chat("只回覆兩個字：正常", "測試", temperature=0, tag="連線測試")
+    return f"{reply}（{used_model()}）"
+
+
+RETRYABLE = (404, 429, 500, 502, 503, 504)
 
 
 def chat(system: str, user: str, temperature: float = 0.7, tag: str = "") -> str:
-    body = {
-        "model": config.MODEL,
-        "temperature": temperature,
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": user}],
-    }
-    if config.REASONING:
-        body["reasoning_effort"] = config.REASONING
-    t0 = time.time()
-    data = _post("/chat/completions", body)
-    text = (data["choices"][0]["message"].get("content") or "").strip()
-    _record({"tag": tag, "system": system, "user": user, "output": text,
-             "seconds": round(time.time() - t0, 1)})
-    return text
+    """依序嘗試主模型與備用模型，第一個成功的就回傳。"""
+    errors = []
+    for model in [config.MODEL] + config.FALLBACK_MODELS:
+        body = {"model": model,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": user}]}
+        if not config.omit_temperature(model):  # Gemini 3 建議維持預設溫度 1.0
+            body["temperature"] = temperature
+        if config.REASONING:
+            body["reasoning_effort"] = config.REASONING
+        t0 = time.time()
+        try:
+            data = _post("/chat/completions", body)
+        except LLMError as e:
+            errors.append(str(e))
+            if e.status in RETRYABLE:
+                continue
+            raise
+        text = (data["choices"][0]["message"].get("content") or "").strip()
+        _record({"tag": tag, "model": model, "system": system, "user": user, "output": text,
+                 "seconds": round(time.time() - t0, 1)})
+        _local.model = model
+        return text
+    raise LLMError("所有模型都暫時無法回應：" + " ／ ".join(e[:120] for e in errors), 503)
+
+
+def used_model() -> str:
+    return getattr(_local, "model", config.MODEL)
 
 
 def parse_json(raw: str) -> dict:

@@ -102,7 +102,7 @@ def show_dev():
     if dev and llm.last_calls():
         with st.expander("🛠 開發者模式：模型呼叫紀錄", expanded=False):
             for c in llm.last_calls():
-                st.markdown(f"**{c['tag']}**｜{c['seconds']} 秒")
+                st.markdown(f"**{c['tag']}**｜{c.get('model', '')}｜{c['seconds']} 秒")
                 st.text_area("System prompt", c["system"], height=150, key=f"s{id(c)}")
                 st.text_area("User", c["user"], height=120, key=f"u{id(c)}")
                 st.code(c["output"], language="json" if c["output"].lstrip().startswith("{") else None)
