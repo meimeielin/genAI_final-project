@@ -24,9 +24,10 @@ REASONING = _get("LLM_REASONING", "low" if "generativelanguage" in BASE_URL else
 IS_LOCAL = "localhost" in BASE_URL or "127.0.0.1" in BASE_URL
 # Gemini 3 系列官方建議維持預設溫度 1.0，調低可能造成重複輸出或變慢，所以不送 temperature
 # 主模型塞車（503）或超過額度（429）時，依序改用備用模型
-FALLBACK_MODELS = [m.strip() for m in _get(
-    "LLM_FALLBACK_MODELS", "gemini-3-flash-preview,gemini-2.5-flash,gemini-2.5-flash-lite").split(",")
-    if m.strip() and m.strip() != MODEL] if "generativelanguage" in BASE_URL or _get("LLM_FALLBACK_MODELS") else []
+# 備用模型：預設啟動時向 API 查詢目前可用的 Flash 模型（見 llm.fallback_models）。
+# 也可以在 Secrets 用 LLM_FALLBACK_MODELS 指定，以逗號分隔。
+FALLBACK_MODELS = [m.strip() for m in _get("LLM_FALLBACK_MODELS").split(",") if m.strip() and m.strip() != MODEL]
+AUTO_FALLBACK = not FALLBACK_MODELS and "generativelanguage" in BASE_URL
 
 
 def omit_temperature(model: str) -> bool:

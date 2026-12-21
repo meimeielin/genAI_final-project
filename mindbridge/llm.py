@@ -83,12 +83,42 @@ def ping() -> str:
 
 
 RETRYABLE = (404, 429, 500, 502, 503, 504)
+_DEAD: set[str] = set()          # 回 404（已下架）的模型，本次執行不再嘗試
+_AUTO: list[str] | None = None   # 自動查到的備用模型（快取）
+
+
+def _version(name: str) -> float:
+    m = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
+    return float(m.group(1)) if m else 0.0
+
+
+def fallback_models() -> list[str]:
+    """向 API 查詢目前可用的 Flash 模型，新版優先、正式版優先於 preview，最多 3 個。"""
+    global _AUTO
+    if not config.AUTO_FALLBACK:
+        return config.FALLBACK_MODELS
+    if _AUTO is None:
+        try:
+            r = requests.get(f"{config.BASE_URL}/models", timeout=10,
+                             headers={"Authorization": f"Bearer {config.API_KEY}"})
+            r.raise_for_status()
+            names = [d.get("id", "").split("/")[-1] for d in r.json().get("data", [])]
+            skip = ("embedding", "image", "tts", "audio", "live", "vision", "thinking-exp")
+            flash = [n for n in names if "flash" in n and not any(k in n for k in skip)
+                     and n != config.MODEL]
+            flash.sort(key=lambda n: (-_version(n), "lite" in n, "preview" in n or "exp" in n, n))
+            _AUTO = flash[:3]
+        except Exception:
+            _AUTO = []
+    return _AUTO
 
 
 def chat(system: str, user: str, temperature: float = 0.7, tag: str = "") -> str:
     """依序嘗試主模型與備用模型，第一個成功的就回傳。"""
     errors = []
-    for model in [config.MODEL] + config.FALLBACK_MODELS:
+    for model in [config.MODEL] + fallback_models():
+        if model in _DEAD:
+            continue
         body = {"model": model,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]}
@@ -101,6 +131,8 @@ def chat(system: str, user: str, temperature: float = 0.7, tag: str = "") -> str
             data = _post("/chat/completions", body)
         except LLMError as e:
             errors.append(str(e))
+            if e.status == 404:
+                _DEAD.add(model)
             if e.status in RETRYABLE:
                 continue
             raise
