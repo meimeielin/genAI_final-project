@@ -40,26 +40,45 @@ def _record(entry: dict):
     _local.calls = calls[-10:]
 
 
-def _post(path: str, body: dict, timeout: int = 90) -> dict:
+def _post(path: str, body: dict, timeout: int = 30) -> dict:
+    """呼叫 API。最多試 2 次，每次最多等 30 秒，避免畫面一直卡在「處理中」。"""
     if not available():
-        raise LLMError("尚未設定 API Key")
+        raise LLMError("尚未設定 API Key（請到 Streamlit 的 Settings → Secrets 設定 GEMINI_API_KEY，再 Reboot app）")
     headers = {"Authorization": f"Bearer {config.API_KEY or 'local'}"}
     last = ""
-    for attempt in range(4):
+    for attempt in range(2):
         try:
             r = requests.post(f"{config.BASE_URL}{path}", headers=headers, json=body, timeout=timeout)
+        except requests.Timeout:
+            last = f"等候 {timeout} 秒仍沒有回應（模型 {body.get('model')}）"
+            continue
         except requests.RequestException as e:
-            last = str(e)
-            time.sleep(2 * (attempt + 1))
+            last = f"連線失敗：{e}"
+            time.sleep(2)
             continue
         if r.ok:
             return r.json()
-        last = f"HTTP {r.status_code}: {r.text[:300]}"
-        if r.status_code in (429, 500, 502, 503, 504):
-            time.sleep(5 * (attempt + 1))  # 免費額度有每分鐘上限，退避後重試
+        last = f"HTTP {r.status_code}：{r.text[:300]}"
+        if r.status_code == 429:  # 超過免費額度的每分鐘上限
+            wait = min(int(float(r.headers.get("Retry-After", 8) or 8)), 15)
+            last = f"超過免費額度速率上限（429），請稍等一分鐘再試。{r.text[:200]}"
+            time.sleep(wait)
             continue
-        break
+        if r.status_code >= 500:
+            time.sleep(3)
+            continue
+        break  # 400/401/403/404 之類重試也沒用，直接回報
+    _local.last_error = last
     raise LLMError(last)
+
+
+def last_error() -> str:
+    return getattr(_local, "last_error", "")
+
+
+def ping() -> str:
+    """側邊欄「測試模型連線」用：回傳模型的一句回覆，失敗時丟出 LLMError。"""
+    return chat("只回覆兩個字：正常", "測試", temperature=0, tag="連線測試")
 
 
 def chat(system: str, user: str, temperature: float = 0.7, tag: str = "") -> str:

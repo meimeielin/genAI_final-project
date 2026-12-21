@@ -99,8 +99,10 @@ def route(text: str) -> dict:
             r["disorder"] = None
         r["method"] = "LLM"
         return r
-    except llm.LLMError:
-        return route_rules(text)
+    except llm.LLMError as e:
+        r = route_rules(text)
+        r["error"] = str(e)
+        return r
 
 
 def route_rules(text: str) -> dict:

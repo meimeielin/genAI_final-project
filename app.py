@@ -35,6 +35,14 @@ with st.sidebar:
         st.warning("尚未設定 API Key，AI 功能無法使用", icon="⚠️")
     mode_name = {"hybrid": "混合檢索（Embedding + 關鍵字）", "tfidf": "關鍵字檢索（TF-IDF）"}
     st.info(f"RAG：{mode_name[kb.mode]}｜{len(kb.chunks)} 個段落", icon="📚")
+    if kb.embed_error:
+        st.caption(f"⚠️ Embedding 無法使用，已改用關鍵字檢索：{kb.embed_error[:150]}")
+    if st.button("🔌 測試模型連線", use_container_width=True):
+        with st.spinner("連線中…"):
+            try:
+                st.success(f"模型回覆：{llm.ping()}")
+            except llm.LLMError as e:
+                st.error(f"連線失敗：{e}")
     dev = st.toggle("開發者模式", help="顯示檢索分數、提示詞、模型原始輸出")
     st.divider()
     st.markdown("**💛 需要幫忙嗎？**")
@@ -176,6 +184,8 @@ with tab_home:
             label = {"knowledge": "📖 Knowledge", "perspective": "👂 Perspective",
                      "reverse": "💬 Reverse", "roleplay": "🎭 Roleplay"}[r["intent"]]
             st.caption(f"🔀 Router → {label} Agent（{r['method']}）")
+            if r.get("error"):
+                st.warning(f"模型暫時無法回應，已改用規則判斷。錯誤訊息：{r['error']}")
             d = r.get("disorder") or "depression"
             if r["intent"] == "roleplay":
                 st.info("想練習對話嗎？請切換到上方「🎭 對話演練」分頁開始。")
